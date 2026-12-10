@@ -10,6 +10,7 @@ extension, migrate the config, stop the old server, start the gateway.
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -105,7 +106,7 @@ def _print_config_command(flag: str, config: Path) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _main(argv: Sequence[str] | None = None) -> int:
     """Print the migration guide, or run it with ``--run``."""
     args = build_parser().parse_args(argv)
     config = _output_path(args)
@@ -148,6 +149,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         port=args.port,
         log_level="debug" if args.verbose else None,
     )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command, turning a terminal interrupt into a clean exit."""
+    try:
+        return _main(argv)
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -84,3 +84,18 @@ def test_run_delegates_with_the_legacy_file(
     assert seen["legacy"] == legacy
     assert seen["host"] == "127.0.0.1"
     assert seen["port"] == 50733
+
+
+def test_ctrl_c_during_run_exits_130(
+    legacy: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(launcher, "have_llm_rosetta", lambda: True)
+    monkeypatch.setattr(launcher, "extension_installed", lambda: True)
+
+    def interrupted(**kwargs: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(launcher, "run_steps", interrupted)
+
+    assert cli.main(["--run"]) == 130
+    assert "Cancelled." in capsys.readouterr().err
