@@ -26,8 +26,8 @@ classifiers = [
 # that does it.  The legacy YAML is read by `llm-rosetta asksage migrate`, so
 # this package needs no YAML parser of its own.
 dependencies = [
-    "llm-rosetta>=0.14",
-    "llm-rosetta-gateway>=0.14",
+    "llm-rosetta>=0.14.0.dev56,<0.15",
+    "llm-rosetta-gateway>=0.14.0.dev56,<0.15",
 ]
 
 [project.optional-dependencies]
