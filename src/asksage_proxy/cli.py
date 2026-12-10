@@ -98,11 +98,11 @@ def _output_path(args: argparse.Namespace) -> Path:
     )
 
 
-def _delegate(argv: list[str]) -> int:
-    """Run an ``llm-rosetta`` command and return its exit code."""
-    import subprocess
-
-    return subprocess.call(argv)
+def _print_config_command(flag: str, config: Path) -> int:
+    """Print the ``llm-rosetta asksage config`` command instead of running it."""
+    print("Run:", flush=True)
+    print(f'  llm-rosetta {launcher.EXT_ID} config {flag} "{config}"', flush=True)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -115,12 +115,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(config)
         return 0
     if args.show or args.edit:
-        if not launcher.extension_installed():
-            return launcher.fail(
-                "The AskSage extension is not installed; run:\n  "
-                + " ".join(launcher.install_argv(args.index or launcher.EXT_INDEX_URL))
-            )
-        return _delegate(launcher.config_argv(config, show=args.show, edit=args.edit))
+        return _print_config_command("--show" if args.show else "--edit", config)
 
     if legacy is not None and not legacy.is_file():
         return launcher.fail(f"Config file not found: {legacy}")

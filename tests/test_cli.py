@@ -52,15 +52,11 @@ def test_path_prints_the_gateway_config_path(
     assert capsys.readouterr().out.strip() == str(target)
 
 
-def test_show_without_the_extension_names_the_install_command(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_show_prints_the_config_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(launcher, "extension_installed", lambda: False)
-
-    assert cli.main(["--show"]) == cli.EXIT_CONFIG
-    assert "ext install asksage" in capsys.readouterr().err
+    assert cli.main(["--show"]) == 0
+    assert "llm-rosetta asksage config --show" in capsys.readouterr().out
 
 
 def test_run_without_llm_rosetta_is_reported(
