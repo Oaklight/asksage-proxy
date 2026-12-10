@@ -34,7 +34,7 @@ EXT_INDEX_URL = (
 #: File names the old server read, in its documented search order.
 LEGACY_NAMES = ("config.yaml", "asksage_proxy_config.yaml")
 #: What the migration writes when no ``--output`` is given.
-GATEWAY_CONFIG_NAME = "asksage.jsonc"
+GATEWAY_CONFIG_NAME = "config.jsonc"
 
 
 def default_gateway_config() -> Path:

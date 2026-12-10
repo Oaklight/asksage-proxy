@@ -48,8 +48,12 @@ The admin panel is at `http://<host>:<port>/admin`.
 
 The translation is owned by the extension, not by this package: the proxy
 shells out to `llm-rosetta asksage migrate`, so there is one implementation to
-maintain. `--run`, or the command printed in step 2, writes
-`~/.local/share/llm-rosetta/asksage.jsonc` on Linux (mode `0600`), beside the gateway's `config.jsonc`; `LLM_ROSETTA_HOME` moves the whole ROOT:
+maintain. `--run`, or the command printed in step 2, merges into the
+gateway's one config file, `~/.local/share/llm-rosetta/config.jsonc` on Linux
+(mode `0600`); `LLM_ROSETTA_HOME` moves the whole ROOT. A fresh setup is the
+same file: `llm-rosetta gateway init` followed by `llm-rosetta asksage init`
+writes it, models and keys are added in the admin panel, and
+`llm-rosetta gateway update` updates the installation:
 
 | Legacy `config.yaml`        | Gateway `config.jsonc`                                        |
 | --------------------------- | ------------------------------------------------------------- |
@@ -76,7 +80,7 @@ If you prefer the commands by hand:
 llm-rosetta ext install asksage \
   --index https://github.com/Oaklight/llm-rosetta-ext-argonne/releases/latest/download/index.json
 llm-rosetta asksage migrate /path/to/config.yaml
-llm-rosetta gateway serve --config ~/.local/share/llm-rosetta/asksage.jsonc
+llm-rosetta gateway serve --config ~/.local/share/llm-rosetta/config.jsonc
 ```
 
 ## Retiring the old service
@@ -92,7 +96,7 @@ Then start the gateway:
 
 ```bash
 llm-rosetta gateway serve \
-  --config ~/.local/share/llm-rosetta/asksage.jsonc
+  --config ~/.local/share/llm-rosetta/config.jsonc
 ```
 
 `asksage-proxy --run` installs the extension when needed, migrates when the

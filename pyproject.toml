@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "asksage-proxy"
-version = "1.0.0"
+version = "1.0.1"
 authors = [{ name = "Peng Ding", email = "oaklight@gmx.com" }]
 description = "Migration helper from asksage-proxy to llm-rosetta"
 readme = "README.md"
