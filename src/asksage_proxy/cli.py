@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         "-o",
-        help="where the migration writes (default: ~/.config/llm-rosetta/asksage.jsonc)",
+        help="where the migration writes (default: <gateway ROOT>/asksage.jsonc; see `llm-rosetta gateway paths`)",
     )
     parser.add_argument(
         "--index",
