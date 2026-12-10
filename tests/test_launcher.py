@@ -112,3 +112,9 @@ def test_run_steps_installs_then_migrates_then_execs(
     assert "install" in calls[0] and "asksage" in calls[0]
     assert "migrate" in calls[1] and "asksage" in calls[1]
     assert calls[-1] == ["exec"]
+
+
+def test_guide_offers_init_when_there_is_no_legacy_file(tmp_path: Path) -> None:
+    text = launcher.guide(legacy=None, config=tmp_path / "asksage.jsonc", index="i")
+    assert "llm-rosetta asksage init" in text
+    assert "asksage migrate <legacy-config.yaml>" not in text

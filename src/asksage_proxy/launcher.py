@@ -209,11 +209,11 @@ def guide(
     """Return the full migration guide, as text."""
     install = "llm-rosetta ext install asksage --index " + index
     if legacy is not None:
-        migrate = f'llm-rosetta asksage migrate "{legacy}" --output "{config}"'
+        config_step = "Migrate the legacy config:"
+        config_command = f'llm-rosetta asksage migrate "{legacy}" --output "{config}"'
     else:
-        migrate = (
-            f'llm-rosetta asksage migrate <legacy-config.yaml> --output "{config}"'
-        )
+        config_step = "Create the gateway config (interactive):"
+        config_command = f'llm-rosetta asksage init --output "{config}"'
     serve = f'llm-rosetta gateway serve --config "{config}"'
     if host:
         serve += f" --host {host}"
@@ -227,8 +227,8 @@ def guide(
         "1. Install the AskSage extension (once):",
         f"   {install}",
         "",
-        "2. Migrate the legacy config:",
-        f"   {migrate}",
+        "2. " + config_step,
+        f"   {config_command}",
         "",
         "3. Stop the old server:",
         "   " + stop_service_notice(port).replace("\n", "\n   "),
