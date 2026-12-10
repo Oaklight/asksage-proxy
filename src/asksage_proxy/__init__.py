@@ -1,4 +1,4 @@
-"""asksage-proxy — run the llm-rosetta gateway with the AskSage shims.
+"""asksage-proxy — migrate an AskSage proxy config to llm-rosetta.
 
 Version 1.0 dropped the bespoke aiohttp server: the proxy is
 ``llm-rosetta-gateway``, the AskSage quirks live in the ``llm-rosetta-shim-asksage``

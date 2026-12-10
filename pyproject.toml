@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "asksage-proxy"
 version = "1.0.0"
 authors = [{ name = "Peng Ding", email = "oaklight@gmx.com" }]
-description = "Launcher for the llm-rosetta gateway with the AskSage shims"
+description = "Migration helper from asksage-proxy to llm-rosetta"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -22,12 +22,12 @@ classifiers = [
 # dependencies, and the gateway vendors its HTTP stack.
 #
 # The AskSage shims are NOT a dependency: they are not published on PyPI.  The
-# launcher either finds the installed package, a warm preset cache, or a
-# reachable codeload tarball, and tells the operator how to fix it otherwise.
+# extension index installs them, and `asksage-proxy --run` names the command
+# that does it.  The legacy YAML is read by `llm-rosetta asksage migrate`, so
+# this package needs no YAML parser of its own.
 dependencies = [
     "llm-rosetta>=0.14",
     "llm-rosetta-gateway>=0.14",
-    "PyYAML>=6.0.2",
 ]
 
 [project.optional-dependencies]

@@ -5,12 +5,14 @@
 
 An OpenAI-compatible proxy for the AskSage API at Argonne National Laboratory.
 
-**Since 1.0 this package is a launcher.** The proxy itself is
-[`llm-rosetta-gateway`](https://github.com/Oaklight/llm-rosetta), the AskSage
-wire quirks live in the [`llm-rosetta-shim-asksage`](https://github.com/Oaklight/llm-rosetta-shim-asksage)
-shim package, and `asksage-proxy` migrates your old `config.yaml`, checks that
-the shims are reachable, and hands the process over to the gateway. The
-bespoke aiohttp server that 0.3.x shipped is gone; it stays available at tag
+**Since 1.0 this package is a migration signpost.** The proxy itself is
+[`llm-rosetta-gateway`](https://github.com/Oaklight/llm-rosetta); the AskSage
+wire quirks and the migration live in the
+[`asksage` extension](https://github.com/Oaklight/llm-rosetta-ext-argonne).
+`asksage-proxy` finds your old `config.yaml` and prints the exact commands:
+install the extension, migrate the config, stop the old server, start the
+gateway. With `--run` it performs them for you. The bespoke aiohttp server that
+0.3.x shipped is gone; it stays available at tag
 [`v0.3.0`](https://github.com/Oaklight/asksage-proxy/tree/v0.3.0).
 
 What that buys you: one proxy that speaks OpenAI Chat Completions, OpenAI
@@ -24,22 +26,19 @@ that grew one endpoint at a time.
 pip install asksage-proxy
 ```
 
-That installs `llm-rosetta`, `llm-rosetta-gateway` and the launcher. The AskSage
-shims are **not** on PyPI: the gateway fetches them from GitHub on start (see
-[Shims](#shims)), or you can install the package yourself:
-
-```bash
-pip install git+https://github.com/Oaklight/llm-rosetta-shim-asksage
-```
+That installs `llm-rosetta` and `llm-rosetta-gateway`; this package is a thin
+command on top. The AskSage shims are **not** on PyPI. The guide names the
+extension index to use, and the migrated config asks the gateway to install
+them from it on start (see [Shims](#shims)).
 
 ## Quick start
 
 ```bash
-asksage-proxy                      # find ~/.config/asksage_proxy/config.yaml, migrate it, run
-asksage-proxy /path/to/config.yaml # or point at it
-asksage-proxy --show               # print the generated gateway config
+asksage-proxy                      # print the migration guide
+asksage-proxy /path/to/config.yaml # or name the legacy file
+asksage-proxy --run                # install, migrate and start the gateway
+asksage-proxy --show               # print the migrated gateway config
 asksage-proxy --edit               # edit it in $EDITOR
-asksage-proxy --dry-run            # print the gateway command instead of running it
 asksage-proxy --host 0.0.0.0 --port 50733 --verbose
 ```
 
@@ -47,8 +46,10 @@ The admin panel is at `http://<host>:<port>/admin`.
 
 ## Migration
 
-The first run reads the legacy YAML and writes
-`~/.config/asksage_proxy/config.jsonc` (mode `0600`) next to it:
+The translation is owned by the extension, not by this package: the proxy
+shells out to `llm-rosetta asksage migrate`, so there is one implementation to
+maintain. `--run`, or the command printed in step 2, writes
+`~/.config/llm-rosetta/asksage.jsonc` (mode `0600`):
 
 | Legacy `config.yaml`        | Gateway `config.jsonc`                                        |
 | --------------------------- | ------------------------------------------------------------- |
@@ -60,51 +61,73 @@ The first run reads the legacy YAML and writes
 | `cert_path`                 | `SSL_CERT_FILE` in the gateway's environment                  |
 | `available_models.json`     | the `models` map                                              |
 
-Once written, the file is yours: the launcher records what it wrote and never
-overwrites a file you have edited (delete it, or pass `--migrate-force`, to
-regenerate). The legacy YAML is only ever read.
+Once written, the file is yours: `migrate` refuses to replace an existing
+output unless `--force` (`asksage-proxy --run --force`) is given. The legacy
+YAML is only ever read.
 
-The model list is not in the old YAML. The launcher copies the ids from the old
+The model list is not in the old YAML. The extension copies the ids from the old
 server's validated cache when it exists; otherwise it makes one free
 `GET /models` call. If neither works, the generated file has an empty `models`
 map — open the admin panel, use **Fetch models**, then add the ids.
 
+If you prefer the commands by hand:
+
+```bash
+llm-rosetta ext install asksage \
+  --index https://github.com/Oaklight/llm-rosetta-ext-argonne/releases/latest/download/index.json
+llm-rosetta asksage migrate /path/to/config.yaml
+llm-rosetta gateway serve --config ~/.config/llm-rosetta/asksage.jsonc
+```
+
+## Retiring the old service
+
+Nothing in this package stops a service. Stop the old server once:
+
+```bash
+systemctl --user stop asksage-proxy    # or: sudo systemctl stop asksage-proxy
+ss -ltnp | grep ':50733'               # find a stray process instead
+```
+
+Then start the gateway:
+
+```bash
+llm-rosetta gateway serve \
+  --config ~/.config/llm-rosetta/asksage.jsonc
+```
+
+`asksage-proxy --run` installs the extension when needed, migrates when the
+gateway config is absent, and then starts the gateway — it prints the same
+guide before it does.
+
 ## Shims
 
 Every provider in the generated file uses the `asksage--chat_completions` shim
-and `"shims": {"presets": ["asksage"]}`. The preset expands to this remote:
+and declares the extension install:
 
 ```jsonc
-{ "url": "https://github.com/Oaklight/llm-rosetta-shim-asksage",
-  "path": "src/llm_rosetta_shim_asksage/providers" }
+"extensions": {
+  "sources": ["argonne"],
+  "install": ["argonne:asksage"]
+}
 ```
 
-with no `ref`, so the gateway resolves `HEAD` to a commit and caches the
-tarball under `<config dir>/shims-cache/`. Before starting the gateway the
-launcher checks the sources in the order the gateway uses them:
-
-1. the `llm_rosetta_shim_asksage` package is installed;
-2. a previously fetched copy is cached;
-3. `https://codeload.github.com/Oaklight/llm-rosetta-shim-asksage/tar.gz/HEAD`
-   answers.
-
-If all three fail the launcher exits with code 2 and prints the remedies
-instead of starting a gateway with no providers. The offline remedies:
+On start the gateway reads the `argonne` index, installs the newest
+`llm-rosetta-ext-asksage` release this core supports (sha256-checked) and caches
+it under its data directory. Offline remedies:
 
 ```bash
-# 1. install the shim package from git
-pip install git+https://github.com/Oaklight/llm-rosetta-shim-asksage
+# 1. install the extension wheel you carried over
+llm-rosetta ext install /path/to/llm_rosetta_ext_asksage-*.whl
 
-# 2. copy providers/ from the shim repository and point the config at it
-#    (a plain directory of provider.yaml files is all the loader needs)
-{ "shims": { "paths": ["/path/to/llm-rosetta-shim-asksage/src/llm_rosetta_shim_asksage/providers"] } }
+# 2. or point the config at a plain directory of provider.yaml files
+{ "shims": { "paths": ["/path/to/providers"] } }
 
-# 3. run once somewhere GitHub is reachable; the cache makes later runs offline
+# 3. or run once where GitHub is reachable; the cache makes later runs offline
 ```
 
 ### The token exchange
 
-AskSage inference lanes take a short-lived access token, which the shim package
+AskSage inference lanes take a short-lived access token, which the extension
 mints from your account key (`POST /user/get-token-with-api-key`). The gateway
 runs that exchange on start, on the shim's declared interval and after a 401.
 It needs your account email, which the legacy config never carried:
@@ -139,6 +162,7 @@ Removed with the bespoke server, no replacement planned here:
 - `GET /version` — use `asksage-proxy --version`, or the admin panel's changelog.
 - `POST /v1/messages/count_tokens` — never shipped; tracked upstream.
 - `--refresh-available-models` — the admin panel's **Fetch models** owns the list.
+- `--dry-run` — the default already prints the start command.
 
 ## Rollback
 
@@ -146,7 +170,7 @@ Removed with the bespoke server, no replacement planned here:
 pip install "asksage-proxy==0.3.0"
 ```
 
-The 0.3.x server reads `config.yaml` as before and ignores `config.jsonc`.
+The 0.3.x server reads `config.yaml` as before and ignores the gateway config.
 
 ## License
 
