@@ -1,115 +1,60 @@
-"""Run the llm-rosetta gateway with an AskSage preset.
+"""The ``asksage-proxy`` → ``llm-rosetta`` migration signpost.
 
-The launcher is the whole of ``asksage-proxy``: it finds the operator's config,
-translates the legacy YAML to the gateway's JSONC once, checks that the AskSage
-shims can be obtained, and then *execs* the gateway so the process the operator
-started is the proxy — signals, exit codes and logs all belong to it.
+Since 1.0 this distribution carries no server: the proxy is
+``llm-rosetta-gateway`` and the AskSage shims live in the ``asksage``
+extension.  This module owns only what the old command still needs to say:
+where the legacy file is, which ``llm-rosetta`` commands migrate and start the
+gateway, and how to run them for ``--run``.
 
-Three rules shape the code:
-
-* **Never overwrite an edited file.**  A sidecar records the digest of what the
-  launcher wrote; a file whose digest moved belongs to the operator.
-* **Never start an empty proxy.**  The shims live outside PyPI, so a machine
-  that cannot reach GitHub and has no copy would otherwise start a gateway with
-  zero providers and answer 503 with no explanation.
-* **Migration is a one-way door only for the file it writes.**  The legacy YAML
-  is read, never rewritten.
+Nothing here parses YAML or writes a config.  ``llm-rosetta asksage migrate``
+owns the translation, so there is one implementation and the extension is the
+only place it changes.
 """
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
-import urllib.error
-import urllib.request
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
-from . import migrate as legacy_migrate
-
-#: Gateway config file name inside the launcher's config directory.
-GATEWAY_CONFIG_NAME = "config.jsonc"
-#: Records what the launcher wrote, so an edited file is left alone.
-SIDECAR_SUFFIX = ".migrated.json"
-#: Legacy file names, searched where the old server searched them.
-LEGACY_NAMES = ("config.yaml",)
-#: The tarball the gateway's ``shims.presets`` entry actually fetches.
-CODELOAD_URL = (
-    "https://codeload.github.com/Oaklight/llm-rosetta-shim-asksage/tar.gz/HEAD"
+#: The extension that ships the AskSage shims.
+EXT_ID = "asksage"
+#: The official extension index.  Core's default points at ``ext-contrib``,
+#: which does not carry this vendor, so the signpost always names this one.
+EXT_INDEX_URL = (
+    "https://github.com/Oaklight/llm-rosetta-ext-argonne/"
+    "releases/latest/download/index.json"
 )
-#: The shim distribution, if the operator installed it (it is not on PyPI).
-SHIM_MODULE = "llm_rosetta_shim_asksage"
-#: Directory the gateway caches presets under, resolved beside its config.
-CACHE_DIRNAME = "shims-cache"
-#: Where the old server kept its validated model cache.
-LEGACY_MODEL_CACHE = "available_models.json"
-#: Network budget for the preflight and the model probe.
-PROBE_TIMEOUT = 5.0
+#: File names the old server read, in its documented search order.
+LEGACY_NAMES = ("config.yaml", "asksage_proxy_config.yaml")
+#: What the migration writes when no ``--output`` is given.
+GATEWAY_CONFIG_NAME = "asksage.jsonc"
 
 
-class LauncherError(RuntimeError):
-    """A condition the operator must fix before the gateway can run."""
-
-
-class ShimUnavailable(LauncherError):
-    """No installed shim, no cache, and the preset cannot be fetched."""
-
-
-@dataclass(frozen=True)
-class Layout:
-    """Where the launcher and the gateway keep their files."""
-
-    config_dir: Path
-    gateway_config: Path
-    sidecar: Path
-    data_dir: Path
-    cache_dir: Path
-    model_cache: Path
-
-
-def default_config_dir() -> Path:
-    """Return the old server's config directory (``~/.config/asksage_proxy``)."""
-    override = os.environ.get("ASKSAGE_PROXY_CONFIG_DIR")
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".config" / "asksage_proxy"
-
-
-def layout(config_dir: Path) -> Layout:
-    """Return the file locations used under *config_dir*."""
-    return Layout(
-        config_dir=config_dir,
-        gateway_config=config_dir / GATEWAY_CONFIG_NAME,
-        sidecar=config_dir / (GATEWAY_CONFIG_NAME + SIDECAR_SUFFIX),
-        data_dir=config_dir / "data",
-        cache_dir=config_dir / CACHE_DIRNAME,
-        model_cache=config_dir / LEGACY_MODEL_CACHE,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Legacy config discovery
-# ---------------------------------------------------------------------------
+def default_gateway_config() -> Path:
+    """Return the path ``llm-rosetta asksage migrate`` writes by default."""
+    return Path.home() / ".config" / "llm-rosetta" / GATEWAY_CONFIG_NAME
 
 
 def find_legacy_config(explicit: str | os.PathLike[str] | None = None) -> Path | None:
     """Return the legacy YAML file to migrate, or ``None``.
 
-    An explicit path is honored even when it is missing — the caller turns that
-    into an error, because silently searching elsewhere would hide a typo.  The
-    search order is the one the old server documented.
+    An explicit path is returned even when it is missing: a caller that turns
+    that into an error reports the typo instead of silently searching
+    elsewhere.  Otherwise the search follows the old server's documentation.
     """
     if explicit:
         return Path(explicit).expanduser()
     candidates = [
-        default_config_dir() / LEGACY_NAMES[0],
         Path.cwd() / LEGACY_NAMES[0],
-        Path.cwd() / "asksage_proxy_config.yaml",
+        Path.cwd() / LEGACY_NAMES[1],
+        Path.home() / ".config" / "asksage_proxy" / LEGACY_NAMES[0],
     ]
     for candidate in candidates:
         if candidate.is_file():
@@ -117,353 +62,88 @@ def find_legacy_config(explicit: str | os.PathLike[str] | None = None) -> Path |
     return None
 
 
-def load_legacy(path: Path) -> dict[str, Any]:
-    """Parse the legacy YAML file.
+def llm_rosetta_command() -> list[str]:
+    """Return the argv prefix that runs core, preferring the console script."""
+    found = shutil.which("llm-rosetta")
+    if found:
+        return [found]
+    return [sys.executable, "-m", "llm_rosetta"]
 
-    Raises:
-        LauncherError: The file is missing, unreadable, not a mapping, or the
-            document is not valid YAML.
-    """
-    import yaml  # imported here so ``--version`` works without the dependency
 
-    if not path.is_file():
-        raise LauncherError(f"Config file not found: {path}")
+def have_llm_rosetta() -> bool:
+    """Whether ``llm_rosetta`` is importable in this interpreter."""
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise LauncherError(f"Cannot read {path}: {exc}") from exc
-    except yaml.YAMLError as exc:
-        raise LauncherError(f"{path} is not valid YAML: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise LauncherError(f"{path} must contain a YAML mapping")
-    return raw
-
-
-# ---------------------------------------------------------------------------
-# Model seeding
-# ---------------------------------------------------------------------------
-
-
-def models_from_cache(cache_path: Path) -> list[str]:
-    """Return the chat model ids the old server had validated, if any.
-
-    The old file is ``{"chat_models": {id: {...}}, "embedding_models": {...}}``.
-    A missing or unreadable cache yields an empty list: the probe (or the admin
-    panel) is the fallback, not an error.
-    """
-    try:
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, Mapping):
-        return []
-    chat = data.get("chat_models")
-    if not isinstance(chat, Mapping):
-        return []
-    return [str(model) for model in chat]
-
-
-def probe_models(
-    server_base_url: str,
-    api_key: str,
-    *,
-    timeout: float = PROBE_TIMEOUT,
-    opener: Callable[..., Any] = urllib.request.urlopen,
-) -> list[str]:
-    """List the upstream model ids once, without spending tokens.
-
-    The old server validated models by querying each one; the model list alone
-    is free, and the gateway serves what is declared even if the account cannot
-    use it.  Any failure returns an empty list — the operator can always fetch
-    the list from the admin panel afterwards.
-    """
-    url = f"{server_base_url.rstrip('/')}{legacy_migrate.CHAT_PATH}/models"
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Accept": "application/json",
-        },
-    )
-    try:
-        with opener(request, timeout=timeout) as response:
-            payload = json.loads(response.read())
-    except (OSError, ValueError, urllib.error.URLError):
-        return []
-    data = payload.get("data") if isinstance(payload, Mapping) else None
-    if not isinstance(data, list):
-        return []
-    return [
-        str(item["id"]) for item in data if isinstance(item, Mapping) and "id" in item
-    ]
-
-
-def seed_models(
-    legacy: Mapping[str, Any],
-    files: Layout,
-    *,
-    probe: Callable[[str, str], list[str]] = probe_models,
-) -> list[str]:
-    """Return the model ids for the generated config.
-
-    The old server's validated cache wins: it reflects what this account could
-    actually call.  Otherwise one free ``/models`` request is made.
-    """
-    cached = models_from_cache(files.model_cache)
-    if cached:
-        return cached
-    keys = legacy_migrate.normalize_keys(legacy)
-    if not keys:
-        return []
-    return probe(legacy_migrate.server_base_url(legacy), keys[0].key)
-
-
-# ---------------------------------------------------------------------------
-# Migration
-# ---------------------------------------------------------------------------
-
-
-def _digest(text: str) -> str:
-    """Return the sha256 of *text*."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    """Return the parsed JSON object at *path*, or ``None`` when unusable."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-@dataclass(frozen=True)
-class MigrationResult:
-    """What the migration did, and whether the gateway may start."""
-
-    path: Path
-    #: ``"created"``, ``"updated"``, ``"unchanged"``, ``"kept"`` or ``"skipped"``.
-    action: str
-    message: str
-
-
-def migrate(
-    legacy_path: Path,
-    files: Layout,
-    *,
-    force: bool = False,
-    probe: Callable[[str, str], list[str]] = probe_models,
-    now: Callable[[], datetime] | None = None,
-) -> MigrationResult:
-    """Translate the legacy YAML into the gateway config, once.
-
-    The sidecar records the digests of both files at the moment of writing.
-    Running again is a no-op while neither moved; a changed YAML regenerates
-    the config; a changed config is **the operator's** and is left alone unless
-    *force* is set.
-
-    Args:
-        legacy_path: The YAML file to read.
-        files: Resolved file layout.
-        force: Overwrite a config the operator changed.
-        probe: Injectable model probe.
-        now: Injectable clock.
-
-    Returns:
-        The action taken and the message to show.
-    """
-    legacy = load_legacy(legacy_path)
-    stamp = (now or (lambda: datetime.now(timezone.utc)))()
-    source_digest = _digest(legacy_path.read_text(encoding="utf-8"))
-
-    previous = _read_json(files.sidecar)
-    current_text = (
-        files.gateway_config.read_text(encoding="utf-8")
-        if files.gateway_config.is_file()
-        else None
-    )
-
-    if current_text is not None:
-        if previous is None:
-            return MigrationResult(
-                files.gateway_config,
-                "kept",
-                f"Keeping the existing {files.gateway_config} (not written by the launcher).",
-            )
-        edited = previous.get("output_sha256") != _digest(current_text)
-        if edited and not force:
-            return MigrationResult(
-                files.gateway_config,
-                "skipped",
-                f"{files.gateway_config} has changed since it was generated; "
-                "leaving it alone. Delete it or pass --migrate-force to regenerate.",
-            )
-        if not edited and previous.get("source_sha256") == source_digest:
-            return MigrationResult(
-                files.gateway_config,
-                "unchanged",
-                f"{files.gateway_config} is up to date.",
-            )
-
-    model_ids = seed_models(legacy, files, probe=probe)
-    config = legacy_migrate.build_config(
-        legacy, model_ids=model_ids, generated_at=stamp
-    )
-    text = legacy_migrate.render(config, source=str(legacy_path), generated_at=stamp)
-
-    files.gateway_config.parent.mkdir(parents=True, exist_ok=True)
-    _write_private(files.gateway_config, text)
-    _write_private(
-        files.sidecar,
-        json.dumps(
-            {
-                "source": str(legacy_path),
-                "source_sha256": source_digest,
-                "output_sha256": _digest(text),
-                "generated_at": stamp.isoformat(),
-                "model_count": len(config["models"]),
-            },
-            indent=2,
-        )
-        + "\n",
-    )
-    action = "created" if current_text is None else "updated"
-    detail = f"{len(config['models'])} model(s)" if model_ids else "no models yet"
-    message = f"Wrote {files.gateway_config} from {legacy_path} ({detail})."
-    if not model_ids:
-        message += (
-            " No model list was found or fetched: open the admin panel and use"
-            ' Fetch models, then add the ids under "models".'
-        )
-    return MigrationResult(files.gateway_config, action, message)
-
-
-def _write_private(path: Path, text: str) -> None:
-    """Write *text* atomically with owner-only permissions.
-
-    The generated file carries the operator's API keys, exactly as the legacy
-    YAML did; ``0o600`` keeps it out of other accounts' reach.
-    """
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-
-
-# ---------------------------------------------------------------------------
-# Preflight
-# ---------------------------------------------------------------------------
-
-
-def _cache_is_warm(cache_dir: Path) -> bool:
-    """Whether the gateway's preset cache already holds a fetched source."""
-    try:
-        return any(entry.is_dir() for entry in cache_dir.iterdir())
-    except OSError:
+        return importlib.util.find_spec("llm_rosetta") is not None
+    except (ImportError, ValueError, AttributeError):  # pragma: no cover - exotic
         return False
 
 
-def _github_reachable(
-    url: str = CODELOAD_URL,
-    *,
-    timeout: float = PROBE_TIMEOUT,
-    opener: Callable[..., Any] = urllib.request.urlopen,
-) -> tuple[bool, str]:
-    """Return whether the preset tarball can be fetched, and why not.
-
-    The probe targets the *exact* URL the gateway fetches: the GitHub API is
-    optional for the loader (a failed commit resolution only pins the ref) and
-    ``github.com`` itself is not contacted at all.
-    """
-    request = urllib.request.Request(url, method="HEAD")
+def extension_installed(run: Callable[..., Any] = subprocess.run) -> bool:
+    """Whether the ``asksage`` extension appears in ``ext list --json``."""
+    argv = [*llm_rosetta_command(), "ext", "list", "--json"]
     try:
-        with opener(request, timeout=timeout):
-            return True, ""
-    except urllib.error.HTTPError as exc:
-        return False, f"{url} answered HTTP {exc.code}"
-    except urllib.error.URLError as exc:
-        return False, f"{url}: {exc.reason}"
-    except OSError as exc:
-        return False, f"{url}: {exc}"
-
-
-def preflight_shims(
-    files: Layout,
-    *,
-    finder: Callable[[str], Any] = importlib.util.find_spec,
-    opener: Callable[..., Any] = urllib.request.urlopen,
-) -> tuple[bool, str]:
-    """Check that the AskSage shims will be available to the gateway.
-
-    Three sources satisfy the check, in the order the gateway itself would use
-    them: an installed shim package (entry point), a warm preset cache, and a
-    reachable codeload tarball.
-
-    Returns:
-        ``(ok, detail)``.  ``detail`` names the source that satisfied the check
-        or the reason it failed; it is never a credential.
-    """
+        proc = run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if getattr(proc, "returncode", 1) != 0:
+        return False
     try:
-        if finder(SHIM_MODULE) is not None:
-            return True, f"the {SHIM_MODULE} package is installed"
-    except (ImportError, ValueError, AttributeError):
-        pass
-    if _cache_is_warm(files.cache_dir):
-        return True, f"a fetched copy is cached in {files.cache_dir}"
-    reachable, reason = _github_reachable(opener=opener)
-    if reachable:
-        return True, "the gateway will fetch the shims from GitHub on start"
-    return False, reason
-
-
-def preflight_message(reason: str, files: Layout) -> str:
-    """Return the operator-facing text for an unavailable shim source.
-
-    Every remedy is a command the operator can run as written, and each one
-    leaves the launcher's config file untouched unless they choose it.  The
-    message never contains a credential.
-    """
-    return (
-        f"The AskSage shims are not available: {reason}\n"
-        "\n"
-        "They ship outside PyPI, so the gateway fetches them from GitHub.  Pick one:\n"
-        "  1. Install the package:\n"
-        "       pip install git+https://github.com/Oaklight/llm-rosetta-shim-asksage\n"
-        "  2. Work offline: copy `src/llm_rosetta_shim_asksage/providers/` from that\n"
-        "     repository onto this machine, then point the gateway at it in\n"
-        f"     {files.gateway_config}:\n"
-        '       "shims": {"paths": ["/path/to/the/copied/providers"]}\n'
-        "     (shims.paths accepts a hand-copied providers/ directory as-is)\n"
-        "  3. Run once where GitHub is reachable; the fetched copy is cached under\n"
-        f"     {files.cache_dir}\n"
-        "     and later runs work offline.\n"
-        "\n"
-        "Refusing to start a gateway with no providers."
+        document = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return False
+    rows = document.get("extensions") if isinstance(document, Mapping) else None
+    return any(
+        isinstance(row, Mapping) and row.get("id") == EXT_ID for row in rows or ()
     )
 
 
-# ---------------------------------------------------------------------------
-# Gateway exec
-# ---------------------------------------------------------------------------
+def install_argv(index: str | None = None) -> list[str]:
+    """Return the argv that installs the extension."""
+    argv = [*llm_rosetta_command(), "ext", "install", EXT_ID]
+    if index:
+        argv += ["--index", index]
+    return argv
 
 
-def gateway_argv(
-    files: Layout,
+def migrate_argv(legacy: Path, config: Path, *, force: bool = False) -> list[str]:
+    """Return the argv that migrates *legacy* into *config*."""
+    argv = [
+        *llm_rosetta_command(),
+        EXT_ID,
+        "migrate",
+        str(legacy),
+        "--output",
+        str(config),
+    ]
+    if force:
+        argv.append("--force")
+    return argv
+
+
+def config_argv(config: Path, *, show: bool = False, edit: bool = False) -> list[str]:
+    """Return the argv that reads the migrated document."""
+    argv = [*llm_rosetta_command(), EXT_ID, "config", str(config)]
+    if edit:
+        argv.append("--edit")
+    elif show:
+        argv.append("--show")
+    return argv
+
+
+def serve_argv(
+    config: Path,
     *,
     host: str | None = None,
     port: int | None = None,
     log_level: str | None = None,
-    extra: list[str] | None = None,
 ) -> list[str]:
-    """Return the argv that runs the gateway against the launcher's config."""
+    """Return the argv that serves *config*."""
     argv = [
-        sys.executable,
-        "-m",
-        "llm_rosetta_gateway",
-        "-c",
-        str(files.gateway_config),
-        "--data-dir",
-        str(files.data_dir),
+        *llm_rosetta_command(),
+        "gateway",
+        "serve",
+        "--config",
+        str(config),
         "--no-banner",
     ]
     if host:
@@ -472,100 +152,156 @@ def gateway_argv(
         argv += ["--port", str(port)]
     if log_level:
         argv += ["--log-level", log_level]
-    argv += list(extra or [])
     return argv
 
 
-def child_env(
-    legacy: Mapping[str, Any], environ: Mapping[str, str] | None = None
-) -> dict[str, str]:
-    """Return the environment for the gateway process.
+def cert_path(legacy: Path | None) -> str | None:
+    """Return the legacy ``cert_path``, if the file declares one.
 
-    ``cert_path`` becomes ``SSL_CERT_FILE`` because the gateway's HTTP client
-    builds its trust store with ``ssl.create_default_context()``, which reads
-    that variable.  The variable names for the token exchange are passed
-    through untouched — the launcher never invents an email.
+    The gateway's HTTP client builds its trust store with
+    ``ssl.create_default_context()``, which reads ``SSL_CERT_FILE``.  Reading
+    the one key is not a migration: a missing file, an unreadable file or a
+    core without the YAML contract all mean "nothing to add".
     """
+    if legacy is None or not legacy.is_file():
+        return None
+    try:
+        from llm_rosetta.contracts.yaml import load as load_yaml
+
+        document = load_yaml(legacy.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - a bad file is reported by migrate itself
+        return None
+    value = document.get("cert_path") if isinstance(document, Mapping) else None
+    return str(value) if isinstance(value, str) and value.strip() else None
+
+
+def child_env(
+    cert: str | None, environ: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Return the environment for the gateway process."""
     env = dict(environ if environ is not None else os.environ)
-    cert = legacy.get("cert_path")
-    if isinstance(cert, str) and cert.strip():
+    if cert:
         env["SSL_CERT_FILE"] = str(Path(cert).expanduser())
     return env
 
 
-def token_email_hint(environ: Mapping[str, str] | None = None) -> str | None:
-    """Return None when the token exchange has an email, else a hint.
-
-    The shims' exchange takes the account email and the account key; the key
-    reaches it through the provider entry, the email only through the
-    environment.  Missing it is a warning, not a failure: the gateway serves
-    the admin panel that explains it.
-    """
-    env = environ if environ is not None else os.environ
-    for name in ("ASKSAGE_TOKEN_EMAIL", "ASKSAGE_EMAIL"):
-        if env.get(name):
-            return None
+def stop_service_notice(port: int | None = None) -> str:
+    """Return the instruction for retiring the old server."""
+    where = f" on port {port}" if port else ""
+    shown = port or 50733
     return (
-        "ASKSAGE_TOKEN_EMAIL is not set: the AskSage token exchange needs the "
-        "account email (e.g. ASKSAGE_TOKEN_EMAIL=you@anl.gov)."
+        f"The old AskSage proxy is not the gateway; if it still runs{where},\n"
+        "stop it first:\n"
+        "  systemctl --user stop asksage-proxy    # or: sudo systemctl stop asksage-proxy\n"
+        f"  ss -ltnp | grep ':{shown}'             # find a process nobody owns\n"
+        "Nothing in this package stops a service for you."
     )
 
 
-def run(
-    files: Layout,
-    legacy: Mapping[str, Any],
+def guide(
     *,
+    legacy: Path | None,
+    config: Path,
+    index: str,
+    host: str | None = None,
+    port: int | None = None,
+) -> str:
+    """Return the full migration guide, as text."""
+    install = "llm-rosetta ext install asksage --index " + index
+    if legacy is not None:
+        migrate = f'llm-rosetta asksage migrate "{legacy}" --output "{config}"'
+    else:
+        migrate = (
+            f'llm-rosetta asksage migrate <legacy-config.yaml> --output "{config}"'
+        )
+    serve = f'llm-rosetta gateway serve --config "{config}"'
+    if host:
+        serve += f" --host {host}"
+    if port:
+        serve += f" --port {port}"
+
+    lines = [
+        "",
+        "asksage-proxy is now a migration helper; the proxy is llm-rosetta-gateway.",
+        "",
+        "1. Install the AskSage extension (once):",
+        f"   {install}",
+        "",
+        "2. Migrate the legacy config:",
+        f"   {migrate}",
+        "",
+        "3. Stop the old server:",
+        "   " + stop_service_notice(port).replace("\n", "\n   "),
+        "",
+        "4. Start the gateway:",
+        f"   {serve}",
+        "",
+        "`asksage-proxy --run` performs steps 1, 2 and 4 for you.",
+        "The admin panel is at http://<host>:<port>/admin.",
+    ]
+    if config.is_file() and legacy is None:
+        lines.insert(5, f"   (already migrated: {config})")
+    return "\n".join(lines)
+
+
+def fail(message: str, code: int = 2) -> int:
+    """Write *message* to stderr and return *code*."""
+    print(message, file=sys.stderr, flush=True)
+    return code
+
+
+def run_steps(
+    *,
+    installed: bool,
+    legacy: Path | None,
+    config: Path,
+    index: str,
+    force: bool = False,
     host: str | None = None,
     port: int | None = None,
     log_level: str | None = None,
-    extra: list[str] | None = None,
-    dry_run: bool = False,
-) -> list[str]:
-    """Exec the gateway (or return the argv when *dry_run* is set)."""
-    argv = gateway_argv(files, host=host, port=port, log_level=log_level, extra=extra)
-    if dry_run:
-        return argv
-    files.data_dir.mkdir(parents=True, exist_ok=True)
-    env = child_env(legacy)
-    os.execvpe(argv[0], argv, env)
-    raise AssertionError("unreachable")  # pragma: no cover - execvpe never returns
+) -> int:
+    """Install, migrate and exec the gateway; return an exit code on failure.
 
-
-def have_gateway() -> bool:
-    """Whether the gateway distribution is installed."""
-    try:
-        return importlib.util.find_spec("llm_rosetta_gateway") is not None
-    except (ImportError, ValueError, AttributeError):
-        return False
-
-
-def which_gateway() -> str:
-    """Return a human hint for a missing gateway install."""
-    return (
-        "llm-rosetta-gateway is not installed; "
-        "pip install 'llm-rosetta>=0.14' 'llm-rosetta-gateway>=0.14'"
-    )
+    Every step is a separate ``llm-rosetta`` process except the last: the
+    gateway replaces this process so that a stop signal reaches it directly.
+    """
+    if not installed:
+        code = subprocess.call(install_argv(index))
+        if code != 0:
+            return code
+    if legacy is not None and (force or not config.is_file()):
+        code = subprocess.call(migrate_argv(legacy, config, force=force))
+        if code != 0:
+            return code
+    if not config.is_file():
+        return fail(
+            f"No gateway config at {config}. Pass the legacy config.yaml, or "
+            "create one with `llm-rosetta gateway init`."
+        )
+    argv = serve_argv(config, host=host, port=port, log_level=log_level)
+    os.execvpe(argv[0], argv, child_env(cert_path(legacy)))
+    return 0  # pragma: no cover - execvpe never returns
 
 
 __all__ = [
-    "Layout",
-    "LauncherError",
-    "MigrationResult",
-    "ShimUnavailable",
-    "CODELOAD_URL",
+    "EXT_ID",
+    "EXT_INDEX_URL",
+    "GATEWAY_CONFIG_NAME",
+    "LEGACY_NAMES",
+    "cert_path",
     "child_env",
-    "default_config_dir",
+    "config_argv",
+    "default_gateway_config",
+    "extension_installed",
+    "fail",
     "find_legacy_config",
-    "gateway_argv",
-    "have_gateway",
-    "layout",
-    "load_legacy",
-    "migrate",
-    "models_from_cache",
-    "preflight_message",
-    "preflight_shims",
-    "probe_models",
-    "run",
-    "seed_models",
-    "token_email_hint",
+    "guide",
+    "have_llm_rosetta",
+    "install_argv",
+    "llm_rosetta_command",
+    "migrate_argv",
+    "run_steps",
+    "serve_argv",
+    "stop_service_notice",
 ]
