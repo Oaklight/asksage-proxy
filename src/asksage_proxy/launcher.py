@@ -221,9 +221,12 @@ def guide(
     if legacy is not None:
         config_step = "Migrate the legacy config:"
         config_command = f'llm-rosetta asksage migrate "{legacy}" --output "{config}"'
+    elif config.is_file():
+        config_step = "Use the existing gateway config:"
+        config_command = str(config)
     else:
         config_step = "Create the gateway config (interactive):"
-        config_command = f'llm-rosetta asksage init --output "{config}"'
+        config_command = f"llm-rosetta asksage init --output {shlex.quote(str(config))}"
     serve = f'llm-rosetta gateway serve --config "{config}"'
     if host:
         serve += f" --host {host}"
@@ -271,8 +274,6 @@ def guide(
         "`asksage-proxy --run` performs steps 1, 2 and 4 for you.",
         "The admin panel is at http://<host>:<port>/admin.",
     ]
-    if config.is_file() and legacy is None:
-        lines.insert(5, f"   (already migrated: {config})")
     return "\n".join(lines)
 
 
@@ -294,15 +295,30 @@ def run_steps(
     port: int | None = None,
     log_level: str | None = None,
 ) -> int:
-    """Install, migrate and exec the gateway; return an exit code on failure.
+    """Install, configure and exec the gateway; return an exit code on failure.
 
     The gateway replaces this process so that a stop signal reaches it directly.
     """
+    needs_init = legacy is None and not config.is_file()
+    if needs_init and not sys.stdin.isatty():
+        return fail(
+            f"No gateway config at {config} and stdin is not a terminal. "
+            "Run again in a terminal for interactive setup, pass a legacy YAML, "
+            "or prepare the config with `llm-rosetta asksage init --no-input "
+            f'--api-key "$ASKSAGE_API_KEY" --output {shlex.quote(str(config))}` '
+            "after installing the extension."
+        )
     if not installed:
         code = subprocess.call(install_argv(index))
         if code != 0:
             return code
-    if explicit_legacy and legacy is not None and not force:
+    if needs_init:
+        code = subprocess.call(
+            [*llm_rosetta_command(), EXT_ID, "init", "--output", str(config)]
+        )
+        if code != 0:
+            return code
+    elif explicit_legacy and legacy is not None and not force:
         from .merge import merge_legacy
 
         try:
@@ -317,8 +333,7 @@ def run_steps(
             return code
     if not config.is_file():
         return fail(
-            f"No gateway config at {config}. Pass the legacy config.yaml, or "
-            "create one with `llm-rosetta gateway init`."
+            f"No gateway config at {config} after setup; cannot start the gateway."
         )
     argv = serve_argv(config, host=host, port=port, log_level=log_level)
     os.execvpe(argv[0], argv, child_env(cert_path(legacy)))

@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--run",
         action="store_true",
-        help="Install, migrate and start the gateway (default: print only)",
+        help="Install the extension, migrate or interactively initialize the config, and start the gateway (default: print only)",
     )
     parser.add_argument(
         "--version",

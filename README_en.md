@@ -9,10 +9,10 @@ An OpenAI-compatible proxy for the AskSage API at Argonne National Laboratory.
 [`llm-rosetta-gateway`](https://github.com/Oaklight/llm-rosetta); the AskSage
 wire quirks and the migration live in the
 [`asksage` extension](https://github.com/Oaklight/llm-rosetta-ext-argonne).
-`asksage-proxy` finds your old `config.yaml` and prints the exact commands:
-install the extension, migrate the config, stop the old server, start the
-gateway. With `--run` it performs them for you. The bespoke aiohttp server that
-0.3.x shipped is gone; it stays available at tag
+`asksage-proxy` prints the commands to install the extension, migrate your old
+`config.yaml` or initialize a fresh config, and start the gateway. With `--run`
+it performs those steps for you. Stop any old server yourself first. The bespoke
+aiohttp server that 0.3.x shipped is gone; it stays available at tag
 [`v0.3.0`](https://github.com/Oaklight/asksage-proxy/tree/v0.3.0).
 
 What that buys you: one proxy that speaks OpenAI Chat Completions, OpenAI
@@ -36,11 +36,17 @@ them from it on start (see [Shims](#shims)).
 ```bash
 asksage-proxy                      # print the migration guide
 asksage-proxy /path/to/config.yaml # or name the legacy file
-asksage-proxy --run                # install, migrate and start the gateway
+asksage-proxy --run                # install, configure and start the gateway
 asksage-proxy --show               # print the migrated gateway config
 asksage-proxy --edit               # edit it in $EDITOR
 asksage-proxy --host 0.0.0.0 --port 50733 --verbose
 ```
+
+On a fresh install with no legacy YAML or gateway config, run `asksage-proxy --run`
+in a terminal. It installs the extension if needed, runs
+`llm-rosetta asksage init --output <config>` interactively, then starts the gateway. With
+noninteractive stdin it exits before installing the extension. For automation,
+pass a legacy YAML or supply a prepared gateway config with `--output`.
 
 The admin panel is at `http://<host>:<port>/admin`.
 
@@ -50,9 +56,9 @@ The translation is owned by the extension, not by this package: the proxy
 shells out to `llm-rosetta asksage migrate`, so there is one implementation to
 maintain. By default the migration targets the
 gateway's one config file, `~/.local/share/llm-rosetta/config.jsonc` on Linux
-(mode `0600`); `LLM_ROSETTA_HOME` moves the whole ROOT. A fresh setup is the
-same file: `llm-rosetta gateway init` followed by `llm-rosetta asksage init`
-writes it, models and keys are added in the admin panel, and
+(mode `0600`); `LLM_ROSETTA_HOME` moves the whole ROOT. A fresh setup uses the
+same file: `llm-rosetta asksage init` writes it, models and keys can be added
+in the admin panel, and
 `llm-rosetta gateway update` updates the installation:
 
 | Legacy `config.yaml`        | Gateway `config.jsonc`                                        |
@@ -142,14 +148,14 @@ llm-rosetta ext install /path/to/llm_rosetta_ext_asksage-*.whl
 AskSage inference lanes take a short-lived access token, which the extension
 mints from your account key (`POST /user/get-token-with-api-key`). The gateway
 runs that exchange on start, on the shim's declared interval and after a 401.
-It needs your account email, which the legacy config never carried:
+Enter your account email during `asksage init`, set **Account email** on the
+provider in the admin panel, or set this variable in the gateway's environment:
 
 ```bash
 export ASKSAGE_TOKEN_EMAIL=you@anl.gov
 ```
 
-`ASKSAGE_EMAIL` is accepted too. Without it the exchange fails and the admin
-panel shows why.
+Without an account email the exchange fails and the admin panel shows why.
 
 ## Endpoints
 
