@@ -109,8 +109,7 @@ llm-rosetta gateway serve \
   --config ~/.local/share/llm-rosetta/config.jsonc
 ```
 
-`asksage-proxy --run` prints the guide, installs the extension when needed and
-starts the gateway after the config step succeeds.
+`asksage-proxy --run` prints the guide before starting the gateway.
 
 ## Shims
 

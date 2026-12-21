@@ -14,7 +14,9 @@ def migration(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("LLM_ROSETTA_HOME", str(tmp_path / "root"))
     legacy = tmp_path / "config.yaml"
-    legacy.write_text("api_key: unused\n")
+    legacy.write_text("api_key: unused\ncert_path: ~/legacy.pem\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "caller.pem"))
     config = tmp_path / "config.jsonc"
     existing = {
         "config_version": CURRENT_VERSION,
@@ -35,6 +37,7 @@ def migration(tmp_path, monkeypatch):
 
     def translate(argv, **kwargs):
         assert argv[-1] == "--print" and "--force" not in argv
+        assert kwargs["env"]["SSL_CERT_FILE"] == str(tmp_path / "legacy.pem")
         calls.append("translate")
         return subprocess.CompletedProcess(
             argv, 0, "// generated\n" + json.dumps(incoming)
@@ -42,7 +45,12 @@ def migration(tmp_path, monkeypatch):
 
     monkeypatch.setattr(launcher, "extension_installed", lambda: True)
     monkeypatch.setattr(subprocess, "run", translate)
-    monkeypatch.setattr(launcher.os, "execvpe", lambda *args: calls.append("serve"))
+
+    def serve(file, argv, env):
+        assert env["SSL_CERT_FILE"] == str(tmp_path / "legacy.pem")
+        calls.append("serve")
+
+    monkeypatch.setattr(launcher.os, "execvpe", serve)
     return legacy, config, existing, incoming, calls
 
 
@@ -107,7 +115,9 @@ def test_bad_destination_is_not_replaced(migration):
 
 def test_force_requests_full_replacement(migration, monkeypatch, capsys):
     legacy, config, _, _, calls = migration
-    monkeypatch.setattr(subprocess, "call", lambda argv: calls.append(argv) or 1)
+    monkeypatch.setattr(
+        subprocess, "call", lambda argv, **kwargs: calls.append(argv) or 1
+    )
     assert cli.main([str(legacy), "--output", str(config), "--run", "--force"]) == 1
     assert calls == [launcher.migrate_argv(legacy, config, force=True)]
     assert "Replace the entire gateway config" in capsys.readouterr().out

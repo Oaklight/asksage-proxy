@@ -11,11 +11,11 @@ from llm_rosetta_gateway.config.edit import ConfigDraft, ConfigEditError
 from llm_rosetta_gateway.config.io import config_lock
 
 
-def merge_legacy(config: Path, migrate: list[str]) -> None:
+def merge_legacy(config: Path, migrate: list[str], *, env: dict[str, str]) -> None:
     """Translate once and commit only if every existing entry can be kept."""
     # Capture the translation once. Its JSONC contains credentials; never echo it.
     result = subprocess.run(
-        [*migrate, "--print"], capture_output=True, text=True, check=False
+        [*migrate, "--print"], capture_output=True, text=True, check=False, env=env
     )
     if result.returncode:
         raise ValueError(f"AskSage translation failed (exit {result.returncode})")

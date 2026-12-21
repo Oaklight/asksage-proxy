@@ -221,17 +221,6 @@ def guide(
     if legacy is not None:
         config_step = "Migrate the legacy config:"
         config_command = f'llm-rosetta asksage migrate "{legacy}" --output "{config}"'
-        if force:
-            config_step = "Replace the entire gateway config with the migration:"
-            config_command += " --force"
-        elif config.is_file():
-            config_step = "Reuse the existing gateway config:"
-            config_command = str(config)
-            if explicit_legacy:
-                config_step = "Merge the named legacy file at startup (step 4):"
-                config_command = (
-                    "Conflicting provider or model entries will stop the import."
-                )
     else:
         config_step = "Create the gateway config (interactive):"
         config_command = f'llm-rosetta asksage init --output "{config}"'
@@ -240,7 +229,12 @@ def guide(
         serve += f" --host {host}"
     if port:
         serve += f" --port {port}"
-    if explicit_legacy and legacy is not None and config.is_file() and not force:
+    if force and legacy is not None:
+        config_step = "Replace the entire gateway config with the migration:"
+        config_command += " --force"
+    elif explicit_legacy and legacy is not None and config.is_file():
+        config_step = "Merge the named legacy file at startup (step 4):"
+        config_command = "Conflicting provider or model entries will stop the import."
         serve = shlex.join(
             [
                 "asksage-proxy",
@@ -254,6 +248,9 @@ def guide(
                 *(["--port", str(port)] if port else []),
             ]
         )
+    elif legacy is not None and config.is_file():
+        config_step = "Reuse the existing gateway config:"
+        config_command = str(config)
 
     lines = [
         "",
@@ -305,11 +302,13 @@ def run_steps(
         code = subprocess.call(install_argv(index))
         if code != 0:
             return code
-    if legacy is not None and explicit_legacy and not force:
+    if explicit_legacy and legacy is not None and not force:
         from .merge import merge_legacy
 
         try:
-            merge_legacy(config, migrate_argv(legacy, config))
+            merge_legacy(
+                config, migrate_argv(legacy, config), env=child_env(cert_path(legacy))
+            )
         except (OSError, ValueError) as exc:
             return fail(str(exc))
     elif legacy is not None and (force or not config.is_file()):
