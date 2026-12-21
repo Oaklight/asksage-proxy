@@ -186,7 +186,7 @@ def cert_path(legacy: Path | None) -> str | None:
 def child_env(
     cert: str | None, environ: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-    """Return the environment for the gateway process."""
+    """Return the environment for migration and gateway serving."""
     env = dict(environ if environ is not None else os.environ)
     if cert:
         env["SSL_CERT_FILE"] = str(Path(cert).expanduser())
@@ -279,7 +279,9 @@ def run_steps(
         if code != 0:
             return code
     if legacy is not None and (force or not config.is_file()):
-        code = subprocess.call(migrate_argv(legacy, config, force=force))
+        code = subprocess.call(
+            migrate_argv(legacy, config, force=force), env=child_env(cert_path(legacy))
+        )
         if code != 0:
             return code
     if not config.is_file():
