@@ -48,8 +48,8 @@ The admin panel is at `http://<host>:<port>/admin`.
 
 The translation is owned by the extension, not by this package: the proxy
 shells out to `llm-rosetta asksage migrate`, so there is one implementation to
-maintain. The migration targets the gateway's config file,
-`~/.local/share/llm-rosetta/config.jsonc` on Linux
+maintain. By default the migration targets the
+gateway's one config file, `~/.local/share/llm-rosetta/config.jsonc` on Linux
 (mode `0600`); `LLM_ROSETTA_HOME` moves the whole ROOT. A fresh setup is the
 same file: `llm-rosetta gateway init` followed by `llm-rosetta asksage init`
 writes it, models and keys are added in the admin panel, and
