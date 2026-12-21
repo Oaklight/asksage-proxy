@@ -27,7 +27,7 @@ classifiers = [
 # this package needs no YAML parser of its own.
 dependencies = [
     "llm-rosetta>=0.14.0.dev56,<0.15",
-    "llm-rosetta-gateway>=0.14.0.dev56,<0.15",
+    "llm-rosetta-gateway>=0.14.1,<0.15",
 ]
 
 [project.optional-dependencies]

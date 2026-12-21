@@ -6,9 +6,8 @@ extension.  This module owns only what the old command still needs to say:
 where the legacy file is, which ``llm-rosetta`` commands migrate and start the
 gateway, and how to run them for ``--run``.
 
-Nothing here parses YAML or writes a config.  ``llm-rosetta asksage migrate``
-owns the translation, so there is one implementation and the extension is the
-only place it changes.
+``llm-rosetta asksage migrate`` owns the translation; the helper decides
+whether to reuse, merge or replace the gateway config.
 """
 
 from __future__ import annotations
@@ -16,12 +15,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 #: The extension that ships the AskSage shims.
 EXT_ID = "asksage"
@@ -211,6 +211,8 @@ def guide(
     legacy: Path | None,
     config: Path,
     index: str,
+    explicit_legacy: bool = False,
+    force: bool = False,
     host: str | None = None,
     port: int | None = None,
 ) -> str:
@@ -219,6 +221,17 @@ def guide(
     if legacy is not None:
         config_step = "Migrate the legacy config:"
         config_command = f'llm-rosetta asksage migrate "{legacy}" --output "{config}"'
+        if force:
+            config_step = "Replace the entire gateway config with the migration:"
+            config_command += " --force"
+        elif config.is_file():
+            config_step = "Reuse the existing gateway config:"
+            config_command = str(config)
+            if explicit_legacy:
+                config_step = "Merge the named legacy file at startup (step 4):"
+                config_command = (
+                    "Conflicting provider or model entries will stop the import."
+                )
     else:
         config_step = "Create the gateway config (interactive):"
         config_command = f'llm-rosetta asksage init --output "{config}"'
@@ -227,6 +240,20 @@ def guide(
         serve += f" --host {host}"
     if port:
         serve += f" --port {port}"
+    if explicit_legacy and legacy is not None and config.is_file() and not force:
+        serve = shlex.join(
+            [
+                "asksage-proxy",
+                str(legacy),
+                "--output",
+                str(config),
+                "--run",
+                "--index",
+                index,
+                *(["--host", host] if host else []),
+                *(["--port", str(port)] if port else []),
+            ]
+        )
 
     lines = [
         "",
@@ -265,20 +292,27 @@ def run_steps(
     config: Path,
     index: str,
     force: bool = False,
+    explicit_legacy: bool = False,
     host: str | None = None,
     port: int | None = None,
     log_level: str | None = None,
 ) -> int:
     """Install, migrate and exec the gateway; return an exit code on failure.
 
-    Every step is a separate ``llm-rosetta`` process except the last: the
-    gateway replaces this process so that a stop signal reaches it directly.
+    The gateway replaces this process so that a stop signal reaches it directly.
     """
     if not installed:
         code = subprocess.call(install_argv(index))
         if code != 0:
             return code
-    if legacy is not None and (force or not config.is_file()):
+    if legacy is not None and explicit_legacy and not force:
+        from .merge import merge_legacy
+
+        try:
+            merge_legacy(config, migrate_argv(legacy, config))
+        except (OSError, ValueError) as exc:
+            return fail(str(exc))
+    elif legacy is not None and (force or not config.is_file()):
         code = subprocess.call(migrate_argv(legacy, config, force=force))
         if code != 0:
             return code

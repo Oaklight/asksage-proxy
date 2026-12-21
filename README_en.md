@@ -48,8 +48,8 @@ The admin panel is at `http://<host>:<port>/admin`.
 
 The translation is owned by the extension, not by this package: the proxy
 shells out to `llm-rosetta asksage migrate`, so there is one implementation to
-maintain. `--run`, or the command printed in step 2, merges into the
-gateway's one config file, `~/.local/share/llm-rosetta/config.jsonc` on Linux
+maintain. The migration targets the gateway's config file,
+`~/.local/share/llm-rosetta/config.jsonc` on Linux
 (mode `0600`); `LLM_ROSETTA_HOME` moves the whole ROOT. A fresh setup is the
 same file: `llm-rosetta gateway init` followed by `llm-rosetta asksage init`
 writes it, models and keys are added in the admin panel, and
@@ -65,16 +65,26 @@ writes it, models and keys are added in the admin panel, and
 | `cert_path`                 | `SSL_CERT_FILE` in the gateway's environment                  |
 | `available_models.json`     | the `models` map                                              |
 
-Once written, the file is yours: `migrate` refuses to replace an existing
-output unless `--force` (`asksage-proxy --run --force`) is given. The legacy
-YAML is only ever read.
+To import into an existing gateway, run `asksage-proxy /path/to/config.yaml --run`.
+This adds missing providers, model routes and extension selectors, keeping the
+gateway's server settings and other entries. Identical entries can be imported
+again. If a provider or model name already has a different definition, the
+helper reports the name, leaves the config unchanged and does not start the
+gateway. Resolve the conflict or choose a separate destination with `--output`.
+As with other gateway config edits, a write reformats JSONC; the previous file
+is kept beside it as `config.jsonc.prev` (or `<output>.prev`).
+
+`asksage-proxy --run` without a named legacy file reuses an existing gateway
+config. **`--force` replaces the entire destination** with the migration,
+including server settings, and drops unrelated providers and models. The legacy
+YAML is read only.
 
 The model list is not in the old YAML. The extension copies the ids from the old
 server's validated cache when it exists; otherwise it makes one free
 `GET /models` call. If neither works, the generated file has an empty `models`
 map — open the admin panel, use **Fetch models**, then add the ids.
 
-If you prefer the commands by hand:
+To migrate to a new destination by hand:
 
 ```bash
 llm-rosetta ext install asksage \
@@ -99,9 +109,8 @@ llm-rosetta gateway serve \
   --config ~/.local/share/llm-rosetta/config.jsonc
 ```
 
-`asksage-proxy --run` installs the extension when needed, migrates when the
-gateway config is absent, and then starts the gateway — it prints the same
-guide before it does.
+`asksage-proxy --run` prints the guide, installs the extension when needed and
+starts the gateway after the config step succeeds.
 
 ## Shims
 
