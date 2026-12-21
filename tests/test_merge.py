@@ -89,6 +89,23 @@ def test_collision_aborts_whole_import(migration, section, key, capsys):
     assert "dummy-value" not in captured.out + captured.err
 
 
+def test_conflicting_config_created_during_translation_survives(migration, monkeypatch):
+    legacy, config, _, incoming, calls = migration
+    destination = config.with_name("new.jsonc")
+    translate = subprocess.run
+
+    def concurrent_create(*args, **kwargs):
+        result = translate(*args, **kwargs)
+        destination.write_bytes(config.read_bytes())
+        return result
+
+    monkeypatch.setattr(subprocess, "run", concurrent_create)
+    incoming["models"]["existing"] = "asksage"
+    assert cli.main([str(legacy), "--output", str(destination), "--run"]) == 2
+    assert destination.read_bytes() == config.read_bytes()
+    assert calls == ["translate"]
+
+
 def test_automatic_discovery_reuses_existing_config(migration):
     _, config, _, _, calls = migration
     original = config.read_bytes()
@@ -115,9 +132,13 @@ def test_bad_destination_is_not_replaced(migration):
 
 def test_force_requests_full_replacement(migration, monkeypatch, capsys):
     legacy, config, _, _, calls = migration
-    monkeypatch.setattr(
-        subprocess, "call", lambda argv, **kwargs: calls.append(argv) or 1
-    )
+
+    def replace(argv, *, env):
+        assert env["SSL_CERT_FILE"] == str(legacy.parent / "legacy.pem")
+        calls.append(argv)
+        return 1
+
+    monkeypatch.setattr(subprocess, "call", replace)
     assert cli.main([str(legacy), "--output", str(config), "--run", "--force"]) == 1
     assert calls == [launcher.migrate_argv(legacy, config, force=True)]
     assert "Replace the entire gateway config" in capsys.readouterr().out
