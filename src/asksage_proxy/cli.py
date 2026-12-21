@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="regenerate the gateway config even if it already exists",
+        help="replace the entire gateway config with the legacy migration (drops unrelated settings)",
     )
     parser.add_argument("--host", "-H", help="Listening host passed to the gateway")
     parser.add_argument(
@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--run",
         action="store_true",
-        help="Install, migrate and start the gateway (default: print only)",
+        help="Install the extension, migrate or interactively initialize the config, and start the gateway (default: print only)",
     )
     parser.add_argument(
         "--version",
@@ -125,6 +125,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
         launcher.guide(
             legacy=legacy,
             config=config,
+            explicit_legacy=args.config is not None,
+            force=args.force,
             index=args.index or launcher.EXT_INDEX_URL,
             host=args.host,
             port=args.port,
@@ -145,6 +147,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         config=config,
         index=args.index or launcher.EXT_INDEX_URL,
         force=args.force,
+        explicit_legacy=args.config is not None,
         host=args.host,
         port=args.port,
         log_level="debug" if args.verbose else None,
