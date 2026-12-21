@@ -278,9 +278,10 @@ def run_steps(
         code = subprocess.call(install_argv(index))
         if code != 0:
             return code
-    env = child_env(cert_path(legacy))
     if legacy is not None and (force or not config.is_file()):
-        code = subprocess.call(migrate_argv(legacy, config, force=force), env=env)
+        code = subprocess.call(
+            migrate_argv(legacy, config, force=force), env=child_env(cert_path(legacy))
+        )
         if code != 0:
             return code
     if not config.is_file():
@@ -289,7 +290,7 @@ def run_steps(
             "create one with `llm-rosetta gateway init`."
         )
     argv = serve_argv(config, host=host, port=port, log_level=log_level)
-    os.execvpe(argv[0], argv, env)
+    os.execvpe(argv[0], argv, child_env(cert_path(legacy)))
     return 0  # pragma: no cover - execvpe never returns
 
 
