@@ -91,20 +91,35 @@ def test_guide_says_already_migrated_when_the_config_exists(tmp_path: Path) -> N
     assert "already migrated" in text
 
 
+@pytest.mark.parametrize("legacy_ca", [None, "~/legacy-ca.pem"])
 def test_run_steps_installs_then_migrates_then_execs(
-    legacy: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    legacy: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_ca: str | None
 ) -> None:
     config = tmp_path / "asksage.jsonc"
     calls: list[list[str]] = []
+    monkeypatch.setenv("HOME", str(tmp_path))
+    inherited_ca = str(tmp_path / "inherited.pem")
+    monkeypatch.setenv("SSL_CERT_FILE", inherited_ca)
+    if legacy_ca:
+        with legacy.open("a", encoding="utf-8") as stream:
+            stream.write(f"cert_path: {legacy_ca}\n")
+    expected_ca = str(tmp_path / "legacy-ca.pem") if legacy_ca else inherited_ca
 
-    def fake_call(argv: list[str]) -> int:
+    def fake_call(argv: list[str], *, env: dict[str, str] | None = None) -> int:
         calls.append(argv)
         if "migrate" in argv:
+            assert env is not None and env["SSL_CERT_FILE"] == expected_ca
             config.write_text("{}", encoding="utf-8")
+        else:
+            assert env is None
         return 0
 
+    def fake_exec(file: str, argv: list[str], env: dict[str, str]) -> None:
+        assert env["SSL_CERT_FILE"] == expected_ca
+        calls.append(["exec"])
+
     monkeypatch.setattr(launcher.subprocess, "call", fake_call)
-    monkeypatch.setattr(launcher.os, "execvpe", lambda *a: calls.append(["exec"]))
+    monkeypatch.setattr(launcher.os, "execvpe", fake_exec)
 
     code = launcher.run_steps(installed=False, legacy=legacy, config=config, index="i")
 

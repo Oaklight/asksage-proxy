@@ -186,7 +186,7 @@ def cert_path(legacy: Path | None) -> str | None:
 def child_env(
     cert: str | None, environ: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-    """Return the environment for the gateway process."""
+    """Return the environment for migration and gateway serving."""
     env = dict(environ if environ is not None else os.environ)
     if cert:
         env["SSL_CERT_FILE"] = str(Path(cert).expanduser())
@@ -278,8 +278,9 @@ def run_steps(
         code = subprocess.call(install_argv(index))
         if code != 0:
             return code
+    env = child_env(cert_path(legacy))
     if legacy is not None and (force or not config.is_file()):
-        code = subprocess.call(migrate_argv(legacy, config, force=force))
+        code = subprocess.call(migrate_argv(legacy, config, force=force), env=env)
         if code != 0:
             return code
     if not config.is_file():
@@ -288,7 +289,7 @@ def run_steps(
             "create one with `llm-rosetta gateway init`."
         )
     argv = serve_argv(config, host=host, port=port, log_level=log_level)
-    os.execvpe(argv[0], argv, child_env(cert_path(legacy)))
+    os.execvpe(argv[0], argv, env)
     return 0  # pragma: no cover - execvpe never returns
 
 
